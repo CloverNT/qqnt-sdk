@@ -1,16 +1,11 @@
 cmake_minimum_required(VERSION 3.19)
 project(qqnt_sdk_example CXX)
 
-set(QQNT_SDK_REPO    "CloverNT/qqnt-sdk" CACHE STRING "GitHub owner/repo hosting the QQNT SDK releases")
-set(QQNT_SDK_VERSION "latest"            CACHE STRING "latest | a release tag, e.g. qq-9.9.31-260528-092069d7")
-
-# For a pure N-API addon, set this OFF before include() for headers-only:
-#   set(QQNT_SDK_LINK_LIBS OFF)
+set(QQNT_SDK_REPO    "CloverNT/qqnt-sdk")
+set(QQNT_SDK_VERSION "latest")
 
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/qqnt_sdk.cmake)
 
 add_executable(qqnt_example main.cpp)
 target_link_libraries(qqnt_example PRIVATE QQNT::QQNT)
 
-message(STATUS "Example using QQNT SDK ${QQNT_SDK_VERSION_RESOLVED} "
-               "(node ${QQNT_NODE_VERSION}, electron ${QQNT_ELECTRON_VERSION}) at ${QQNT_SDK_DIR}")

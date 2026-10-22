@@ -1,18 +1,3 @@
-# qqnt_sdk.cmake - downloads & configures the QQNT SDK from this repo's Releases.
-#
-#   set(QQNT_SDK_REPO    "owner/repo")
-#   set(QQNT_SDK_VERSION "latest")   # or a release tag, e.g. "qq-9.9.31-260528-092069d7"
-#   include(${CMAKE_CURRENT_LIST_DIR}/cmake/qqnt_sdk.cmake)
-#   add_executable(app main.cpp)
-#   target_link_libraries(app PRIVATE QQNT::QQNT)   # adds include/ (+ libs)
-#   # then:  #include <QQNT/node.h>   /   <QQNT/node_api.h>   /   <QQNT/v8.h>
-#
-# Vars (set before include()): QQNT_SDK_REPO, QQNT_SDK_VERSION, QQNT_SDK_ARCH,
-# QQNT_SDK_CACHE_DIR, QQNT_SDK_GITHUB_TOKEN, QQNT_SDK_LINK_LIBS (headers-only
-# if OFF), QQNT_SDK_OFFLINE, QQNT_SDK_UPDATE.
-# Outputs: QQNT_SDK_DIR, QQNT_SDK_INCLUDE_DIR, QQNT_SDK_LIB_DIR,
-# QQNT_SDK_VERSION_RESOLVED, QQNT_NODE_VERSION, QQNT_ELECTRON_VERSION, QQNT_V8_VERSION.
-
 if(CMAKE_VERSION VERSION_LESS 3.19)
   message(FATAL_ERROR "qqnt_sdk: CMake >= 3.19 required (string(JSON), file(ARCHIVE_EXTRACT)).")
 endif()
@@ -29,8 +14,7 @@ endif()
 if(NOT DEFINED QQNT_SDK_UPDATE)
   set(QQNT_SDK_UPDATE OFF)
 endif()
-
-# ---- system / arch --------------------------------------------------------
+=
 if(WIN32)
   set(_qq_sys "windows")
 elseif(UNIX AND NOT APPLE)
@@ -52,7 +36,6 @@ if(NOT QQNT_SDK_ARCH)
 endif()
 set(_qq_slot "${_qq_sys}-${QQNT_SDK_ARCH}")
 
-# ---- repo: explicit, else from this checkout's git origin ------------------
 if(NOT QQNT_SDK_REPO)
   find_program(_qq_git git)
   if(_qq_git)
@@ -67,7 +50,6 @@ if(NOT QQNT_SDK_REPO)
   set(QQNT_SDK_REPO "CloverNT/qqnt-sdk")
 endif()
 
-# ---- cache dir ------------------------------------------------------------
 if(NOT QQNT_SDK_CACHE_DIR)
   if(DEFINED ENV{QQNT_SDK_CACHE_DIR})
     set(QQNT_SDK_CACHE_DIR "$ENV{QQNT_SDK_CACHE_DIR}")
@@ -86,16 +68,13 @@ file(MAKE_DIRECTORY "${QQNT_SDK_CACHE_DIR}")
 set(_qq_hdr "Accept: application/vnd.github+json")
 if(QQNT_SDK_GITHUB_TOKEN)
   set(_qq_auth "Authorization: Bearer ${QQNT_SDK_GITHUB_TOKEN}")
-else()
-  set(_qq_auth "X-QQNT-NoAuth: 1")
 endif()
 
-# ---- find an already-extracted SDK in the cache for this slot --------------
 function(_qq_find_cached out_dir)
   set(${out_dir} "" PARENT_SCOPE)
   file(GLOB _cands "${QQNT_SDK_CACHE_DIR}/qqnt-sdk-*-${_qq_slot}")
   list(SORT _cands)
-  list(REVERSE _cands)   # newest version sorts last -> first after reverse
+  list(REVERSE _cands)
   foreach(_c ${_cands})
     if(IS_DIRECTORY "${_c}" AND EXISTS "${_c}/.qqnt-sdk-ok")
       set(${out_dir} "${_c}" PARENT_SCOPE)
@@ -104,7 +83,6 @@ function(_qq_find_cached out_dir)
   endforeach()
 endfunction()
 
-# ---- fast path: reuse a previously resolved SDK with no network -----------
 set(_qq_req "${QQNT_SDK_VERSION}:${_qq_slot}")
 set(_qq_dir "")
 if(NOT QQNT_SDK_UPDATE
@@ -115,7 +93,6 @@ if(NOT QQNT_SDK_UPDATE
   message(STATUS "qqnt_sdk: using cached SDK ${_qq_dir}")
 endif()
 
-# ---- resolve + download (only if not already satisfied) -------------------
 if(NOT _qq_dir)
   if(QQNT_SDK_OFFLINE)
     _qq_find_cached(_qq_dir)
@@ -124,7 +101,6 @@ if(NOT _qq_dir)
     endif()
     message(STATUS "qqnt_sdk: OFFLINE, using cached ${_qq_dir}")
   else()
-    # Newest release, or a specific tag; accepts a full tag or a bare key.
     if(QQNT_SDK_VERSION STREQUAL "latest")
       set(_qq_api "https://api.github.com/repos/${QQNT_SDK_REPO}/releases/latest")
     else()
@@ -146,7 +122,6 @@ if(NOT _qq_dir)
       message(FATAL_ERROR "qqnt_sdk: release query failed (${_qq_msg}). URL: ${_qq_api}")
     endif()
 
-    # Parse the assets array for the qqnt-sdk-*-<slot>.zip asset.
     file(READ "${_qq_json}" _qq_body)
     string(JSON _qq_n ERROR_VARIABLE _qq_jerr LENGTH "${_qq_body}" assets)
     if(_qq_jerr OR NOT _qq_n)
@@ -197,12 +172,10 @@ if(NOT _qq_dir)
     endif()
   endif()
 
-  # Remember the resolution so reconfigures skip the network entirely.
   set(QQNT_SDK_CACHED_DIR "${_qq_dir}" CACHE INTERNAL "resolved QQNT SDK dir")
   set(QQNT_SDK_CACHED_REQ "${_qq_req}" CACHE INTERNAL "resolved QQNT SDK request key")
 endif()
 
-# ---- read versions from manifest.txt --------------------------------------
 set(QQNT_SDK_VERSION_RESOLVED "")
 set(QQNT_NODE_VERSION "")
 set(QQNT_ELECTRON_VERSION "")
@@ -226,20 +199,15 @@ set(QQNT_SDK_DIR         "${_qq_dir}")
 set(QQNT_SDK_INCLUDE_DIR "${_qq_dir}/include")
 set(QQNT_SDK_LIB_DIR     "${_qq_dir}/lib")
 
-# ---- collect libraries ------------------------------------------------------
 set(_qq_libs "")
 if(QQNT_SDK_LINK_LIBS)
   if(_qq_sys STREQUAL "windows")
-    # Genuine MSVC import libs (*.lib); works with MSVC and clang-cl.
     file(GLOB _qq_libs "${_qq_dir}/lib/*.lib")
   else()
-    # Link the native ELF shared object directly; `qq` (the Electron
-    # executable) is provided for reference and not linked.
     file(GLOB _qq_libs "${_qq_dir}/lib/*.node" "${_qq_dir}/lib/*.so")
   endif()
 endif()
 
-# ---- imported target --------------------------------------------------------
 if(NOT TARGET QQNT::QQNT)
   add_library(QQNT::QQNT INTERFACE IMPORTED)
 endif()
@@ -248,5 +216,3 @@ if(_qq_libs)
   set_property(TARGET QQNT::QQNT PROPERTY INTERFACE_LINK_LIBRARIES "${_qq_libs}")
 endif()
 
-message(STATUS "qqnt_sdk: ready ${QQNT_SDK_VERSION_RESOLVED} (${_qq_slot}) "
-               "node ${QQNT_NODE_VERSION} / electron ${QQNT_ELECTRON_VERSION} @ ${QQNT_SDK_DIR}")

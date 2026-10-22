@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Extracts a QQ NT Windows installer, detects its version, builds an MSVC
-# import lib for each PE target, and bundles the matching Node/Electron headers.
-# Usage: gen_import_libs.sh <installer.exe> <outroot> <arch:x64|arm64> <t1,t2,...>
 set -euo pipefail
 
 INSTALLER="${1:?installer path required}"

@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Detects the Electron version QQ NT embeds and downloads Electron's matching
-# node/V8 headers (not stock nodejs.org - QQNT's V8 is electron-patched) into
-# <sdk-out-dir>/include/QQNT. Honors $CURL_OPTS.
-# Usage: fetch_headers.sh <binary-to-scan> <sdk-out-dir>
 set -euo pipefail
 
 BIN="${1:?binary to scan required}"

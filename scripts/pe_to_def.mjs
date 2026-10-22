@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Reads a PE (DLL/EXE/.node) export table and writes a .def file, fed to MSVC
-// `lib.exe /def:<out.def> /out:<name>.lib /machine:<X64|ARM64>` to produce an
-// import library.
 // Usage: pe_to_def.mjs <pe-file> <dll-name> <out.def>
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -12,14 +9,20 @@ if (!file || !dllName || !outDef) {
 }
 
 const b = readFileSync(file);
-if (b.readUInt16LE(0) !== 0x5a4d) { console.error(`${file}: not a PE (no MZ)`); process.exit(1); }
+if (b.readUInt16LE(0) !== 0x5a4d) {
+  console.error(`${file}: not a PE (no MZ)`);
+  process.exit(1);
+}
 const pe = b.readUInt32LE(0x3c);
-if (b.readUInt32LE(pe) !== 0x00004550) { console.error(`${file}: not a PE (no PE\\0\\0)`); process.exit(1); }
+if (b.readUInt32LE(pe) !== 0x00004550) {
+  console.error(`${file}: not a PE (no PE\\0\\0)`);
+  process.exit(1);
+}
 
 const nsec = b.readUInt16LE(pe + 6);
 const optSize = b.readUInt16LE(pe + 20);
-const magic = b.readUInt16LE(pe + 24);                 // 0x10b PE32 / 0x20b PE32+
-const ddOff = pe + 24 + (magic === 0x20b ? 112 : 96);  // data dir 0 = export table
+const magic = b.readUInt16LE(pe + 24); // 0x10b PE32 / 0x20b PE32+
+const ddOff = pe + 24 + (magic === 0x20b ? 112 : 96); // data dir 0 = export table
 const expRVA = b.readUInt32LE(ddOff);
 const secOff = pe + 24 + optSize;
 
@@ -33,7 +36,11 @@ const rva2off = (rva) => {
   }
   return -1;
 };
-const cstr = (o) => { let e = o; while (e < b.length && b[e]) e++; return b.toString("latin1", o, e); };
+const cstr = (o) => {
+  let e = o;
+  while (e < b.length && b[e]) e++;
+  return b.toString("latin1", o, e);
+};
 
 const names = [];
 if (expRVA) {
@@ -50,6 +57,9 @@ if (expRVA) {
   }
 }
 
-const def = `LIBRARY "${dllName}"\nEXPORTS\n` + names.map((n) => `    ${n}`).join("\n") + "\n";
+const def =
+  `LIBRARY "${dllName}"\nEXPORTS\n` +
+  names.map((n) => `    ${n}`).join("\n") +
+  "\n";
 writeFileSync(outDef, def);
 console.log(`${dllName}: ${names.length} exports -> ${outDef}`);

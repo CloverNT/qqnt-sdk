@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Unpacks a QQ NT Linux .deb (or .AppImage), detects its version, copies out
-# the native objects (qq, wrapper.node), and bundles matching Electron headers.
-# Usage: extract_linux.sh <package> <outroot> <arch:x64|arm64>
 set -euo pipefail
 
 PKG="${1:?package path required}"

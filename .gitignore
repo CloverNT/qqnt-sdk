@@ -1,4 +1,4 @@
-# Pipeline working dirs (created during a run; never committed)
+# Pipeline working dirs
 .qqwork/
 out/
 installer/
@@ -9,7 +9,3 @@ staging/
 nul
 *.log
 
-.qqtest/
-
-# local editor/agent settings
-.claude/settings.local.json

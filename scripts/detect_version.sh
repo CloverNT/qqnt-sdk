@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Extracts just enough of a downloaded QQ installer (.exe) or package (.deb)
-# to read its real x.x.xx-xxxxx version, so CI can name the release tag
-# without anyone typing a version number.
-# Usage: detect_version.sh <package-path> <windows|linux>
 set -euo pipefail
 
 PKG="${1:?package path required}"

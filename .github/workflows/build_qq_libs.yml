@@ -1,10 +1,4 @@
-name: Build QQ NT libs
-
-# Manual: QQ geo-gates version discovery and its download URLs carry an
-# unguessable per-build hash, so CI can't auto-find the latest - paste an
-# official QQ download link (https://im.qq.com) for each platform/arch you
-# want built. `detect-version` reads the real version out of one of them, so
-# nobody types a version number; it becomes the release tag `qq-<version>`.
+name: Build QQNT libs
 
 on:
   workflow_dispatch:
@@ -34,7 +28,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Downloads one of the provided links and reads the real version out of it.
   detect-version:
     runs-on: ubuntu-latest
     outputs:
@@ -99,7 +92,6 @@ jobs:
             echo "- skip: ${{ steps.r.outputs.skip }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Ensure the release exists once, so the matrix build jobs can upload to it.
   prepare-release:
     needs: resolve
     if: needs.resolve.outputs.skip != 'true'
@@ -118,7 +110,6 @@ jobs:
               --notes "Import libs / linkable objects + matching Node/Electron headers (include as <QQNT/node.h>) for QQ ${{ needs.resolve.outputs.version }}. node/electron/v8 versions are in each package's manifest.txt."
           fi
 
-  # -------------------------------------------------------------------------
   build-windows:
     needs: [resolve, prepare-release]
     if: needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.win_matrix != '[]'
@@ -157,7 +148,6 @@ jobs:
           Write-Host "uploading $folder.zip"
           gh release upload "${{ needs.resolve.outputs.tag }}" "$folder.zip" -R $env:GITHUB_REPOSITORY --clobber
 
-  # -------------------------------------------------------------------------
   build-linux:
     needs: [resolve, prepare-release]
     if: needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.linux_matrix != '[]'
