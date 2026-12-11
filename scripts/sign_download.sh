@@ -44,7 +44,10 @@ SIGNED="$(printf '%s' "$resp" | parse_signed_url)" || {
   echo "::error::sign_download: could not parse a signed URL from GetSign response: $resp" >&2
   exit 1
 }
-echo "==> signed URL obtained (sign/t present: $(case "$SIGNED" in *sign=*t=*) echo yes;; *) echo NO;; esac))"
+case "$SIGNED" in
+  *sign=*t=*) echo "==> signed URL obtained (sign + t present)" ;;
+  *)          echo "::warning::sign_download: GetSign returned a URL without sign/t: $SIGNED" ;;
+esac
 
 curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 30 -o "$OUT" "$SIGNED"
 echo "==> downloaded -> $OUT ($(wc -c <"$OUT" | tr -d ' ') bytes)"
