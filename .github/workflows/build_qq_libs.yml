@@ -51,7 +51,8 @@ jobs:
             echo "::error::provide at least one of win_x64_url, win_arm64_url, linux_x64_url, linux_arm64_url" >&2; exit 1
           fi
           echo "==> $url"
-          curl -fL --retry 3 --connect-timeout 30 -o "sample/pkg.$ext" "$url"
+          # QQ CDN URLs need a time-limited signature (?sign=&t=); bare URLs return 403.
+          bash scripts/sign_download.sh "$url" "sample/pkg.$ext"
           echo "PLATFORM=$platform" >> "$GITHUB_ENV"
           echo "PKG=sample/pkg.$ext" >> "$GITHUB_ENV"
       - id: dv
@@ -126,12 +127,14 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
 
       - name: Download installer
-        shell: pwsh
+        shell: bash
         run: |
-          New-Item -ItemType Directory -Force -Path installer | Out-Null
-          Write-Host "==> ${{ matrix.url }}"
-          curl.exe -fL --retry 3 --connect-timeout 30 -o installer/QQ-setup.exe "${{ matrix.url }}"
-          if ($LASTEXITCODE -ne 0 -or (Get-Item installer/QQ-setup.exe).Length -lt 10485760) { throw "download failed" }
+          set -euo pipefail
+          mkdir -p installer
+          echo "==> ${{ matrix.url }}"
+          # QQ CDN URLs need a time-limited signature (?sign=&t=); bare URLs return 403.
+          bash scripts/sign_download.sh "${{ matrix.url }}" installer/QQ-setup.exe
+          [ "$(wc -c < installer/QQ-setup.exe)" -ge 10485760 ] || { echo "::error::installer too small — download likely failed"; exit 1; }
 
       - name: Generate MSVC import libraries (pe -> .def -> lib.exe)
         shell: bash
@@ -165,7 +168,8 @@ jobs:
         run: |
           mkdir -p pkg
           echo "==> ${{ matrix.url }}"
-          curl -fL --retry 3 --connect-timeout 30 -o pkg/qq.deb "${{ matrix.url }}"
+          # QQ CDN URLs need a time-limited signature (?sign=&t=); bare URLs return 403.
+          bash scripts/sign_download.sh "${{ matrix.url }}" pkg/qq.deb
 
       - name: Extract & copy linkable objects
         run: |

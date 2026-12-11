@@ -26,8 +26,11 @@ parse_signed_url() {
   elif command -v python3 >/dev/null 2>&1; then
     python3 -c 'import sys,json; d=json.load(sys.stdin); u=(d.get("data") or {}).get("url"); sys.exit("GetSign retcode="+str(d.get("retcode"))) if d.get("retcode")!=0 or not u else print(u)'
   else
-    echo "::error::sign_download: need jq or python3 to parse the GetSign response" >&2
-    return 1
+    # Pure-shell fallback (no jq/python, e.g. Windows Git Bash): pull "url":"..." and unescape \/.
+    local raw
+    raw="$(cat)"
+    printf '%s' "$raw" | grep -oE '"url"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n1 \
+      | sed -E 's/.*"url"[[:space:]]*:[[:space:]]*"//; s/"$//; s#\\/#/#g'
   fi
 }
 
