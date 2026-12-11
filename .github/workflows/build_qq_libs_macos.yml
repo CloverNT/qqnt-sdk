@@ -38,16 +38,15 @@ jobs:
           set -euo pipefail
           mkdir -p pkg
           echo "==> ${{ inputs.mac_url }}"
-          # Tencent's CDN rejects non-browser User-Agents (a bare curl/* UA gets HTTP 403), so
-          # send a browser UA for the installer download.
-          UA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15'
-          if ! curl -fL -A "$UA" --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 30 -o pkg/qq.dmg "${{ inputs.mac_url }}"; then
-            echo "::error::Could not download the QQ .dmg (HTTP error from Tencent's CDN)."
-            echo "::error::The current official URL is QQ's own config: "
+          # QQ installer URLs require a time-limited anti-leech signature (?sign=&t=); the bare URL
+          # from pcConfig.json returns 403. sign_download.sh resolves a fresh signed URL via QQ's
+          # public GetSign RPC and then downloads it (works regardless of runner IP / Referer).
+          if ! bash scripts/sign_download.sh "${{ inputs.mac_url }}" pkg/qq.dmg; then
+            echo "::error::Failed to sign+download the QQ .dmg."
+            echo "::error::Pass the bare URL from QQ's config as mac_url:"
             echo "::error::  https://qq-web.cdn-go.cn/im.qq.com_new/latest/rainbow/pcConfig.json -> macOS.downloadUrl"
-            echo "::error::A browser User-Agent is already sent. If it still 403s, the CDN is also blocking the"
-            echo "::error::runner's TLS fingerprint / datacenter IP: download the .dmg from a browser, upload it"
-            echo "::error::as a GitHub release asset (runner-reachable), and pass that asset URL as mac_url."
+            echo "::error::If the GetSign RPC (im.qq.com) is unreachable from the runner, download the .dmg in a"
+            echo "::error::browser, upload it as a GitHub release asset, and pass that asset URL as mac_url instead."
             exit 1
           fi
           # macOS .dmg is a universal (x86_64+arm64) bundle well over 100 MiB.
