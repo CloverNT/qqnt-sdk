@@ -38,13 +38,16 @@ jobs:
           set -euo pipefail
           mkdir -p pkg
           echo "==> ${{ inputs.mac_url }}"
-          if ! curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 30 -o pkg/qq.dmg "${{ inputs.mac_url }}"; then
-            echo "::error::Could not download the QQ .dmg."
-            echo "::error::Tencent's official CDN (qqdl.gtimg.cn) anti-leeches datacenter IPs, so GitHub-hosted"
-            echo "::error::runners get HTTP 403 even with the correct, current URL (verify via QQ's own"
-            echo "::error::config: https://qq-web.cdn-go.cn/im.qq.com_new/latest/rainbow/pcConfig.json -> macOS.downloadUrl)."
-            echo "::error::Fix: download the .dmg from a residential connection/browser, upload it as a GitHub"
-            echo "::error::release asset (release assets are runner-reachable), and pass that asset URL as mac_url."
+          # Tencent's CDN rejects non-browser User-Agents (a bare curl/* UA gets HTTP 403), so
+          # send a browser UA for the installer download.
+          UA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15'
+          if ! curl -fL -A "$UA" --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 30 -o pkg/qq.dmg "${{ inputs.mac_url }}"; then
+            echo "::error::Could not download the QQ .dmg (HTTP error from Tencent's CDN)."
+            echo "::error::The current official URL is QQ's own config: "
+            echo "::error::  https://qq-web.cdn-go.cn/im.qq.com_new/latest/rainbow/pcConfig.json -> macOS.downloadUrl"
+            echo "::error::A browser User-Agent is already sent. If it still 403s, the CDN is also blocking the"
+            echo "::error::runner's TLS fingerprint / datacenter IP: download the .dmg from a browser, upload it"
+            echo "::error::as a GitHub release asset (runner-reachable), and pass that asset URL as mac_url."
             exit 1
           fi
           # macOS .dmg is a universal (x86_64+arm64) bundle well over 100 MiB.
