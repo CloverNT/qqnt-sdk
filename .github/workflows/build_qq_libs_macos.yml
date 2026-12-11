@@ -38,8 +38,17 @@ jobs:
           set -euo pipefail
           mkdir -p pkg
           echo "==> ${{ inputs.mac_url }}"
-          curl -fL --retry 3 --connect-timeout 30 -o pkg/qq.dmg "${{ inputs.mac_url }}"
-          [ "$(stat -f%z pkg/qq.dmg)" -ge 10485760 ] || { echo "::error::download too small"; exit 1; }
+          if ! curl -fL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 30 -o pkg/qq.dmg "${{ inputs.mac_url }}"; then
+            echo "::error::Could not download the QQ .dmg."
+            echo "::error::Tencent's official CDN (qqdl.gtimg.cn) anti-leeches datacenter IPs, so GitHub-hosted"
+            echo "::error::runners get HTTP 403 even with the correct, current URL (verify via QQ's own"
+            echo "::error::config: https://qq-web.cdn-go.cn/im.qq.com_new/latest/rainbow/pcConfig.json -> macOS.downloadUrl)."
+            echo "::error::Fix: download the .dmg from a residential connection/browser, upload it as a GitHub"
+            echo "::error::release asset (release assets are runner-reachable), and pass that asset URL as mac_url."
+            exit 1
+          fi
+          # macOS .dmg is a universal (x86_64+arm64) bundle well over 100 MiB.
+          [ "$(stat -f%z pkg/qq.dmg)" -ge 10485760 ] || { echo "::error::downloaded file too small — the URL likely returned an error page"; exit 1; }
 
       - name: Detect version
         id: dv
