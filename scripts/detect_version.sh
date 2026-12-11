@@ -2,7 +2,7 @@
 set -euo pipefail
 
 PKG="${1:?package path required}"
-PLATFORM="${2:?platform required: windows|linux}"
+PLATFORM="${2:?platform required: windows|linux|macos}"
 WORK="${QQ_WORK:-./.qqwork}/detect"
 rm -rf "$WORK"; mkdir -p "$WORK"
 
@@ -38,6 +38,22 @@ case "$PLATFORM" in
           | sort -V | tail -n1)"
     [ -z "$VER" ] && VER="$(pkg_version_from_json "$WORK")"
     ;;
+  macos)
+    MOUNT="$WORK/mnt"; mkdir -p "$MOUNT"
+    case "$PKG" in
+      *.dmg|*.DMG)
+        echo "==> attaching $PKG"
+        hdiutil attach "$PKG" -nobrowse -readonly -mountpoint "$MOUNT" >/dev/null
+        app="$(find "$MOUNT" -maxdepth 2 -type d -name '*.app' | head -n1 || true)"
+        VER="$(pkg_version_from_json "$app")"
+        hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true
+        ;;
+      *.app)
+        VER="$(pkg_version_from_json "$PKG")" ;;
+      *)
+        echo "::error::macos expects a .dmg or .app ($PKG)" >&2; exit 1 ;;
+    esac
+    ;;
   linux)
     ROOT="$WORK/root"; mkdir -p "$ROOT"
     PKG_ABS="$(readlink -f "$PKG" 2>/dev/null || realpath "$PKG")"
@@ -55,7 +71,7 @@ case "$PLATFORM" in
     VER="$(pkg_version_from_json "$ROOT")"
     ;;
   *)
-    echo "::error::unknown platform: $PLATFORM (expected windows|linux)" >&2; exit 1 ;;
+    echo "::error::unknown platform: $PLATFORM (expected windows|linux|macos)" >&2; exit 1 ;;
 esac
 
 if [ -z "$VER" ]; then

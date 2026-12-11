@@ -1,0 +1,78 @@
+name: Build QQNT libs (macOS)
+
+# macOS QQ ships as a universal (x86_64 + arm64) .dmg and versions independently of the
+# Windows/Linux clients, so its SDK packages are built by this self-contained workflow rather
+# than the shared build_qq_libs.yml matrix. One dmg yields both the macos-x64 and macos-arm64
+# packages (headers are identical; the reference binaries are thinned per-arch).
+
+on:
+  workflow_dispatch:
+    inputs:
+      mac_url:
+        description: 'Official QQ macOS .dmg link (e.g. https://dldir1v6.qq.com/.../QQ_X.Y.Z_..._01.dmg).'
+        required: true
+        default: ''
+      force:
+        description: 'Rebuild & re-upload even if the release already has the assets'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: qq-libs-build-macos
+  cancel-in-progress: false
+
+jobs:
+  build-macos:
+    if: inputs.mac_url != ''
+    runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download QQ macOS dmg
+        run: |
+          set -euo pipefail
+          mkdir -p pkg
+          echo "==> ${{ inputs.mac_url }}"
+          curl -fL --retry 3 --connect-timeout 30 -o pkg/qq.dmg "${{ inputs.mac_url }}"
+          [ "$(stat -f%z pkg/qq.dmg)" -ge 10485760 ] || { echo "::error::download too small"; exit 1; }
+
+      - name: Detect version
+        id: dv
+        run: bash scripts/detect_version.sh pkg/qq.dmg macos
+
+      - name: Ensure release exists
+        run: |
+          set -euo pipefail
+          tag="qq-${{ steps.dv.outputs.version }}"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $tag already exists"
+          else
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" \
+              --title "QQNT SDK · ${{ steps.dv.outputs.version }}" \
+              --notes "Node/Electron headers (include as <QQNT/node.h>) + reference binaries for macOS QQ ${{ steps.dv.outputs.version }}. node/electron/v8 versions are in each package's manifest.txt."
+          fi
+
+      - name: Build & upload macOS packages (x64 + arm64)
+        run: |
+          set -euo pipefail
+          tag="qq-${{ steps.dv.outputs.version }}"
+          for arch in x64 arm64; do
+            bash scripts/extract_macos.sh pkg/qq.dmg out "$arch"
+            folder="$(ls -1 out | grep -- "-macos-${arch}\$" | head -n1)"
+            [ -n "$folder" ] || { echo "::error::no output folder for $arch"; exit 1; }
+            ( cd out && zip -qry "../${folder}.zip" "$folder" )
+            if [ "${{ inputs.force }}" != "true" ] && \
+               gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' \
+                 | grep -qx "${folder}.zip"; then
+              echo "::notice::${folder}.zip already present; set force to re-upload."
+            else
+              echo "uploading ${folder}.zip"
+              gh release upload "$tag" "${folder}.zip" -R "$GITHUB_REPOSITORY" --clobber
+            fi
+            rm -rf "out/$folder"
+          done
