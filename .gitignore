@@ -1,11 +1,9 @@
-# Pipeline working dirs
 .qqwork/
 out/
 installer/
 pkg/
+sample/
 staging/
-
-# Local junk
+build/
 nul
 *.log
-

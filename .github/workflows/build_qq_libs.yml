@@ -15,6 +15,9 @@ on:
       linux_arm64_url:
         description: 'Official QQ Linux arm64 .deb link. Blank = skip.'
         default: ''
+      macos_url:
+        description: 'Official QQ macOS universal .dmg link (builds x64 + arm64). Blank = skip.'
+        default: ''
       force:
         description: 'Rebuild & re-upload even if the release already has the assets'
         type: boolean
@@ -29,33 +32,51 @@ concurrency:
 
 jobs:
   detect-version:
-    runs-on: ubuntu-latest
+    runs-on: "${{ (inputs.macos_url != '' && inputs.win_x64_url == '' && inputs.win_arm64_url == '' && inputs.linux_x64_url == '' && inputs.linux_arm64_url == '') && 'macos-latest' || 'ubuntu-latest' }}"
     outputs:
       version: ${{ steps.dv.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Install extractor (7z reads the Windows installer)
+      - uses: actions/checkout@v7
+
+      - name: Install 7-Zip
+        if: runner.os == 'Linux' && (inputs.win_x64_url != '' || inputs.win_arm64_url != '')
         run: sudo apt-get update -qq && sudo apt-get install -y -qq p7zip-full >/dev/null
-      - name: Download a sample package
+
+      - name: Download sample package
+        env:
+          WIN_X64_URL: ${{ inputs.win_x64_url }}
+          WIN_ARM64_URL: ${{ inputs.win_arm64_url }}
+          LINUX_X64_URL: ${{ inputs.linux_x64_url }}
+          LINUX_ARM64_URL: ${{ inputs.linux_arm64_url }}
+          MACOS_URL: ${{ inputs.macos_url }}
         run: |
+          set -euo pipefail
           mkdir -p sample
-          if [ -n "${{ inputs.win_x64_url }}" ]; then
-            url="${{ inputs.win_x64_url }}"; ext=exe; platform=windows
-          elif [ -n "${{ inputs.win_arm64_url }}" ]; then
-            url="${{ inputs.win_arm64_url }}"; ext=exe; platform=windows
-          elif [ -n "${{ inputs.linux_x64_url }}" ]; then
-            url="${{ inputs.linux_x64_url }}"; ext=deb; platform=linux
-          elif [ -n "${{ inputs.linux_arm64_url }}" ]; then
-            url="${{ inputs.linux_arm64_url }}"; ext=deb; platform=linux
+          if [ -n "$WIN_X64_URL" ]; then
+            url="$WIN_X64_URL"; ext=exe; platform=windows
+          elif [ -n "$WIN_ARM64_URL" ]; then
+            url="$WIN_ARM64_URL"; ext=exe; platform=windows
+          elif [ -n "$LINUX_X64_URL" ]; then
+            url="$LINUX_X64_URL"; ext=deb; platform=linux
+          elif [ -n "$LINUX_ARM64_URL" ]; then
+            url="$LINUX_ARM64_URL"; ext=deb; platform=linux
+          elif [ -n "$MACOS_URL" ]; then
+            url="$MACOS_URL"; ext=dmg; platform=macos
           else
-            echo "::error::provide at least one of win_x64_url, win_arm64_url, linux_x64_url, linux_arm64_url" >&2; exit 1
+            echo "::error::provide at least one of win_x64_url, win_arm64_url, linux_x64_url, linux_arm64_url, macos_url" >&2
+            exit 1
           fi
           echo "==> $url"
-          # QQ CDN URLs need a time-limited signature (?sign=&t=); bare URLs return 403.
           bash scripts/sign_download.sh "$url" "sample/pkg.$ext"
+          [ "$(wc -c < "sample/pkg.$ext" | tr -d '[:space:]')" -ge 10485760 ] || {
+            echo "::error::sample package too small — download likely failed" >&2
+            exit 1
+          }
           echo "PLATFORM=$platform" >> "$GITHUB_ENV"
           echo "PKG=sample/pkg.$ext" >> "$GITHUB_ENV"
-      - id: dv
+
+      - name: Detect version
+        id: dv
         run: bash scripts/detect_version.sh "$PKG" "$PLATFORM"
 
   resolve:
@@ -67,12 +88,16 @@ jobs:
       version: ${{ steps.r.outputs.version }}
       win_matrix: ${{ steps.r.outputs.win_matrix }}
       linux_matrix: ${{ steps.r.outputs.linux_matrix }}
+      macos_url: ${{ steps.r.outputs.macos_url }}
+      macos_arches: ${{ steps.r.outputs.macos_arches }}
       existing: ${{ steps.r.outputs.existing }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: '22' }
-      - id: r
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Resolve targets
+        id: r
         run: node scripts/resolve.mjs
         env:
           VERSION: ${{ needs.detect-version.outputs.version }}
@@ -80,17 +105,19 @@ jobs:
           WIN_ARM64_URL: ${{ inputs.win_arm64_url }}
           LINUX_X64_URL: ${{ inputs.linux_x64_url }}
           LINUX_ARM64_URL: ${{ inputs.linux_arm64_url }}
+          MACOS_URL: ${{ inputs.macos_url }}
           FORCE: ${{ inputs.force }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Summary
         run: |
           {
-            echo "### QQ libs · ${{ steps.r.outputs.version }}"
+            echo "### QQNT SDK · ${{ steps.r.outputs.version }}"
             echo "- release tag: \`${{ steps.r.outputs.tag }}\`"
-            echo "- windows: ${{ steps.r.outputs.win_matrix }}"
-            echo "- linux: ${{ steps.r.outputs.linux_matrix }}"
-            echo "- already on release: ${{ steps.r.outputs.existing }}"
-            echo "- skip: ${{ steps.r.outputs.skip }}"
+            echo "- windows: \`${{ steps.r.outputs.win_matrix }}\`"
+            echo "- linux: \`${{ steps.r.outputs.linux_matrix }}\`"
+            echo "- macos arches: \`${{ steps.r.outputs.macos_arches || 'none' }}\`"
+            echo "- already on release: \`${{ steps.r.outputs.existing || 'none' }}\`"
+            echo "- skip: \`${{ steps.r.outputs.skip }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   prepare-release:
@@ -101,14 +128,15 @@ jobs:
       - name: Ensure release exists
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          VER: ${{ needs.resolve.outputs.version }}
         run: |
-          tag="${{ needs.resolve.outputs.tag }}"
-          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "release $tag already exists"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $TAG already exists"
           else
-            gh release create "$tag" -R "$GITHUB_REPOSITORY" \
-              --title "QQNT SDK · ${{ needs.resolve.outputs.version }}" \
-              --notes "Import libs / linkable objects + matching Node/Electron headers (include as <QQNT/node.h>) for QQ ${{ needs.resolve.outputs.version }}. node/electron/v8 versions are in each package's manifest.txt."
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
+              --title "QQNT SDK · $VER" \
+              --notes "Import libs / linkable objects + matching Node/Electron headers (include as <QQNT/node.h>) for QQ $VER. node/electron/v8 versions are in each package's manifest.txt."
           fi
 
   build-windows:
@@ -122,34 +150,37 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.resolve.outputs.win_matrix) }}
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: actions/checkout@v7
 
       - name: Download installer
         shell: bash
+        env:
+          PKG_URL: ${{ matrix.url }}
         run: |
           set -euo pipefail
-          mkdir -p installer
-          echo "==> ${{ matrix.url }}"
-          # QQ CDN URLs need a time-limited signature (?sign=&t=); bare URLs return 403.
-          bash scripts/sign_download.sh "${{ matrix.url }}" installer/QQ-setup.exe
-          [ "$(wc -c < installer/QQ-setup.exe)" -ge 10485760 ] || { echo "::error::installer too small — download likely failed"; exit 1; }
+          echo "==> $PKG_URL"
+          bash scripts/sign_download.sh "$PKG_URL" installer/QQ-setup.exe
+          [ "$(wc -c < installer/QQ-setup.exe | tr -d '[:space:]')" -ge 10485760 ] || {
+            echo "::error::installer too small — download likely failed" >&2
+            exit 1
+          }
 
-      - name: Generate MSVC import libraries (pe -> .def -> lib.exe)
+      - name: Generate MSVC import libraries
         shell: bash
-        run: |
-          bash scripts/gen_import_libs.sh \
-            installer/QQ-setup.exe out "${{ matrix.arch }}" "QQ.exe,QQNT.dll,wrapper.node"
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: bash scripts/gen_import_libs.sh installer/QQ-setup.exe out "$ARCH" "QQ.exe,QQNT.dll,wrapper.node"
 
       - name: Package & upload to release
         shell: pwsh
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           $folder = (Get-ChildItem out -Directory | Select-Object -First 1).Name
           if (-not $folder) { throw "no output folder produced" }
           Compress-Archive -Path "out/$folder" -DestinationPath "$folder.zip" -Force
           Write-Host "uploading $folder.zip"
-          gh release upload "${{ needs.resolve.outputs.tag }}" "$folder.zip" -R $env:GITHUB_REPOSITORY --clobber
+          gh release upload $env:TAG "$folder.zip" -R $env:GITHUB_REPOSITORY --clobber
 
   build-linux:
     needs: [resolve, prepare-release]
@@ -162,24 +193,71 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.resolve.outputs.linux_matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download package
+        env:
+          PKG_URL: ${{ matrix.url }}
         run: |
-          mkdir -p pkg
-          echo "==> ${{ matrix.url }}"
-          # QQ CDN URLs need a time-limited signature (?sign=&t=); bare URLs return 403.
-          bash scripts/sign_download.sh "${{ matrix.url }}" pkg/qq.deb
+          set -euo pipefail
+          echo "==> $PKG_URL"
+          bash scripts/sign_download.sh "$PKG_URL" pkg/qq.deb
+          [ "$(wc -c < pkg/qq.deb | tr -d '[:space:]')" -ge 10485760 ] || {
+            echo "::error::package too small — download likely failed" >&2
+            exit 1
+          }
 
       - name: Extract & copy linkable objects
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq file >/dev/null
-          bash scripts/extract_linux.sh pkg/qq.deb out "${{ matrix.arch }}"
+          command -v file >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq file >/dev/null)
+          bash scripts/extract_linux.sh pkg/qq.deb out "$ARCH"
 
       - name: Package & upload to release
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
         run: |
+          set -euo pipefail
           folder="$(ls -1 out | head -n1)"
-          [ -z "$folder" ] && { echo "::error::no output folder produced"; exit 1; }
+          [ -n "$folder" ] || { echo "::error::no output folder produced" >&2; exit 1; }
           ( cd out && zip -qr "../$folder.zip" "$folder" )
           echo "uploading $folder.zip"
-          gh release upload "${{ needs.resolve.outputs.tag }}" "$folder.zip" -R "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" "$folder.zip" -R "$GITHUB_REPOSITORY" --clobber
+
+  build-macos:
+    needs: [resolve, prepare-release]
+    if: needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.macos_arches != ''
+    runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download package
+        env:
+          PKG_URL: ${{ needs.resolve.outputs.macos_url }}
+        run: |
+          set -euo pipefail
+          echo "==> $PKG_URL"
+          bash scripts/sign_download.sh "$PKG_URL" pkg/qq.dmg
+          [ "$(wc -c < pkg/qq.dmg | tr -d '[:space:]')" -ge 10485760 ] || {
+            echo "::error::dmg too small — download likely failed" >&2
+            exit 1
+          }
+
+      - name: Extract, package & upload
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          ARCHES: ${{ needs.resolve.outputs.macos_arches }}
+        run: |
+          set -euo pipefail
+          for arch in $ARCHES; do
+            bash scripts/extract_macos.sh pkg/qq.dmg out "$arch"
+            folder="$(ls -1 out | grep -- "-macos-${arch}\$" | head -n1 || true)"
+            [ -n "$folder" ] || { echo "::error::no output folder for macos-$arch" >&2; exit 1; }
+            ( cd out && zip -qr "../${folder}.zip" "$folder" )
+            echo "uploading ${folder}.zip"
+            gh release upload "$TAG" "${folder}.zip" -R "$GITHUB_REPOSITORY" --clobber
+            rm -rf "out/$folder" "${folder}.zip"
+          done

@@ -1,19 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build a qqnt-sdk package from the macOS QQ client.
-#   extract_macos.sh <QQ.dmg | QQ.app> <out-root> [x64|arm64|universal]
-# The macOS client is a universal (x86_64 + arm64) app, so a single .dmg/.app
-# yields either per-arch package. Headers are identical across OSes and come from
-# the matching Electron release via fetch_headers.sh.
-
 PKG="${1:?package path required: a QQ .dmg or a QQ.app bundle}"
 OUTROOT="${2:?output root required}"
 ARCH="${3:-universal}"
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-WORK="${QQ_WORK:-./.qqwork}"
-rm -rf "$WORK"; mkdir -p "$WORK" "$OUTROOT"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$SCRIPT_DIR/common.sh"
 
 case "$ARCH" in
   x64)       LIPOARCH=x86_64 ;;
@@ -22,72 +15,101 @@ case "$ARCH" in
   *) echo "::error::unsupported arch: $ARCH (expected x64|arm64|universal)" >&2; exit 1 ;;
 esac
 
+WORK="${QQ_WORK:-./.qqwork}"
 MOUNT=""
-cleanup() { [ -n "$MOUNT" ] && hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true; }
+cleanup() {
+  [ -n "$MOUNT" ] && hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true
+}
 trap cleanup EXIT
 
-# --- Resolve to a QQ.app we can read ------------------------------------------------------
+if [ -d "$WORK/mnt" ] && command -v hdiutil >/dev/null 2>&1; then
+  hdiutil detach "$WORK/mnt" -force >/dev/null 2>&1 || true
+fi
+rm -rf "$WORK"
+mkdir -p "$WORK" "$OUTROOT"
+
 APP=""
 case "$PKG" in
   *.dmg|*.DMG)
-    MOUNT="$WORK/mnt"; mkdir -p "$MOUNT"
+    MOUNT="$WORK/mnt"
+    mkdir -p "$MOUNT"
     echo "==> attaching $PKG"
     hdiutil attach "$PKG" -nobrowse -readonly -mountpoint "$MOUNT" >/dev/null
-    src_app="$(find "$MOUNT" -maxdepth 2 -type d -name '*.app' | head -n1 || true)"
-    [ -z "$src_app" ] && { echo "::error::no .app inside $PKG" >&2; exit 1; }
-    echo "==> copying $(basename "$src_app") out of the image"
-    cp -R "$src_app" "$WORK/"; APP="$WORK/$(basename "$src_app")"
-    hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true; MOUNT=""
+    APP="$(find "$MOUNT" -maxdepth 2 -type d -name '*.app' | head -n1 || true)"
+    [ -n "$APP" ] || { echo "::error::no .app inside $PKG" >&2; exit 1; }
     ;;
-  *.app)
-    APP="$PKG" ;;
+  *.app|*.app/)
+    APP="${PKG%/}"
+    ;;
   *)
-    echo "::error::unsupported package type: $PKG (expected .dmg or .app)" >&2; exit 1 ;;
+    echo "::error::unsupported package type: $PKG (expected .dmg or .app)" >&2
+    exit 1
+    ;;
 esac
 [ -d "$APP" ] || { echo "::error::QQ.app not found at $APP" >&2; exit 1; }
 
-# --- Detect version (resources/app/package.json -> X.Y.Z-BUILD) ---------------------------
-PJ="$APP/Contents/Resources/app/package.json"
-[ -f "$PJ" ] || { echo "::error::no resources/app/package.json in $APP" >&2; exit 1; }
-VER="$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' "$PJ" \
-      | head -n1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+-[0-9]+' | head -n1 || true)"
-[ -z "$VER" ] && { echo "::error::could not detect QQ version from $PJ" >&2; exit 1; }
+VER="$(detect_pkg_version "$APP")"
+[ -n "$VER" ] || { echo "::error::could not detect QQ version from $APP" >&2; exit 1; }
 
 FOLDER="qqnt-sdk-${VER}-macos-${ARCH}"
-OUTDIR="$OUTROOT/$FOLDER"; LIBDIR="$OUTDIR/lib"
-rm -rf "$OUTDIR"; mkdir -p "$LIBDIR"
-echo "==> Detected version $VER  ->  $FOLDER"
+OUTDIR="$OUTROOT/$FOLDER"
+LIBDIR="$OUTDIR/lib"
+rm -rf "$OUTDIR"
+mkdir -p "$LIBDIR"
+echo "==> Detected version $VER -> $FOLDER"
 
-# --- Copy reference binaries (thinned to the target arch) ---------------------------------
-# The code-bearing binary is the embedded Electron framework; the Node addon QQ loads is
-# wrapper.node. On non-Windows these are reference-only (QQNT_SDK_LINK_LIBS=OFF).
-QQNT_BIN="$(find "$APP/Contents/Frameworks" -type f -name QQNT -path '*QQNT.framework*' | head -n1 || true)"
+QQNT_BIN="$(find "$APP/Contents/Frameworks" -type f -name QQNT -path '*QQNT.framework*' 2>/dev/null | head -n1 || true)"
 WRAPPER="$APP/Contents/Resources/app/wrapper.node"
 
-thin() { # <src> <dst>
+thin() {
   local src="$1" dst="$2"
-  if [ -z "$LIPOARCH" ]; then cp -L "$src" "$dst"
-  elif lipo "$src" -verify_arch "$LIPOARCH" >/dev/null 2>&1; then lipo "$src" -thin "$LIPOARCH" -output "$dst"
-  else cp -L "$src" "$dst"; fi
+  if [ -z "$LIPOARCH" ]; then
+    cp -L "$src" "$dst"
+  elif lipo "$src" -verify_arch "$LIPOARCH" >/dev/null 2>&1; then
+    lipo "$src" -thin "$LIPOARCH" -output "$dst"
+  else
+    cp -L "$src" "$dst"
+  fi
 }
 
 MANIFEST="$OUTDIR/manifest.txt"
 { echo "version=$VER"; echo "system=macos"; echo "arch=$ARCH"; } > "$MANIFEST"
+copied=0
+missing=()
 
-copy_one() { # <label> <src> <dstname>
+copy_one() {
   local label="$1" src="$2" dst="$LIBDIR/$3"
-  if [ -z "$src" ] || [ ! -f "$src" ]; then echo "::warning::not found: $label"; return 1; fi
+  if [ -z "$src" ] || [ ! -f "$src" ]; then
+    echo "::warning::not found: $label"
+    missing+=("$3")
+    return 0
+  fi
   thin "$src" "$dst"
-  local sz; sz="$(wc -c <"$dst" | tr -d ' ')"
-  echo "==> $label -> lib/$(basename "$dst") (${sz}B)"
-  echo "file=lib/$(basename "$dst") source=${src#"$APP"/} (${sz}B) type=$(file -b "$dst" 2>/dev/null || echo unknown)" >> "$MANIFEST"
+  local sz desc
+  sz="$(file_size "$dst")"
+  desc="$(file -b "$dst" 2>/dev/null || echo unknown)"
+  echo "==> $label -> lib/$(basename "$dst") (${sz} bytes): $desc"
+  echo "file=lib/$(basename "$dst") source=${src#"$APP"/} (${sz}B) type=$desc" >> "$MANIFEST"
+  copied=$((copied + 1))
 }
-copy_one "QQNT (Electron) framework" "$QQNT_BIN" qqnt || true
-copy_one "wrapper.node"              "$WRAPPER"  wrapper.node || true
 
-# --- Headers (match the embedded Electron; config.gypi carries the V8 defines) ------------
-[ -n "$QQNT_BIN" ] || { echo "::error::QQNT framework binary not found (needed to detect Electron version)" >&2; exit 1; }
-bash "$SCRIPT_DIR/fetch_headers.sh" "$QQNT_BIN" "$OUTDIR"
+copy_one "QQNT framework" "$QQNT_BIN" qqnt
+copy_one "wrapper.node"   "$WRAPPER"  wrapper.node
+
+if [ -n "$MOUNT" ]; then
+  hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true
+  MOUNT=""
+fi
+
+if [ "$copied" -eq 0 ] || [ ! -f "$LIBDIR/qqnt" ]; then
+  echo "::error::QQNT framework binary not found in $APP" >&2
+  exit 1
+fi
+if [ "${#missing[@]}" -gt 0 ]; then
+  echo "MISSING: ${missing[*]}" >> "$MANIFEST"
+fi
+
+bash "$SCRIPT_DIR/fetch_headers.sh" "$LIBDIR/qqnt" "$OUTDIR"
 
 echo "==> SDK ready: $OUTDIR"
 ls -lR "$OUTDIR" | head -n 40 || true
